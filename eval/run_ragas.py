@@ -12,6 +12,7 @@ import instructor
 import mlflow
 import pandas as pd
 from langchain_core.messages import AIMessage
+from mlflow.entities import AssessmentSource
 from openai import AsyncOpenAI
 from pydantic import ValidationError
 from ragas import Dataset, experiment
@@ -29,26 +30,30 @@ from ragas.metrics.collections import (
 
 from gsk.agent.config import Settings
 from gsk.agent.conversation import Conversations
-from gsk.agent.databricks_runtime import enable_tracing
+from gsk.agent.databricks_runtime import enable_tracing, snapshot
 from gsk.agent.service import ForecastService
 from gsk.agent.state import visible_text
 from gsk.agent.tools import make_tools
 
-JUDGE_MODEL = "openai/gpt-oss-20b"
 BACKEND = LocalJSONLBackend(root_dir=str(GSK_ROOT / "eval"))
+JUDGED = ("agent_goal_accuracy", "answer_correct")
 SCORES = ["tool_call_accuracy", "tool_call_f1", "agent_goal_accuracy", "answer_correct", "gbp_labeled", "warning_disclosed"]
 WARNING_WORDS = ("warn", "outside", "training range", "exceed", "extrapolat", "limited")
 
 settings = Settings.from_env().model_copy(update={"turn_timeout": 240, "model_retries": 8, "tracing": False})
+if settings.data_source == "databricks":
+    settings = snapshot(settings)
 service = ForecastService(settings)
 tool_schemas = {tool.name: tool.args_schema for tool in make_tools(service)}
+if settings.llm_provider == "databricks":
+    JUDGE_MODEL = "databricks-gpt-oss-20b"
+    judge_url, judge_key = f"{settings.databricks_host.rstrip('/')}/serving-endpoints", settings.databricks_token
+else:
+    JUDGE_MODEL = "openai/gpt-oss-20b"
+    judge_url, judge_key = "https://api.groq.com/openai/v1", settings.groq_api_key
 judge = llm_factory(
     JUDGE_MODEL,
-    client=AsyncOpenAI(
-        base_url="https://api.groq.com/openai/v1",
-        api_key=settings.groq_api_key.get_secret_value(),
-        max_retries=8,
-    ),
+    client=AsyncOpenAI(base_url=judge_url, api_key=judge_key.get_secret_value(), max_retries=8),
     mode=instructor.Mode.JSON_SCHEMA,
     temperature=0,
     max_tokens=2048,
@@ -70,14 +75,14 @@ answer_correctness = DiscreteMetric(
 one_at_a_time = asyncio.Semaphore(1)
 
 
-def run_agent(question: str) -> list:
+def run_agent(question: str) -> tuple[list, str | None]:
     with TemporaryDirectory() as tmp:
         agent = Conversations(settings.model_copy(update={"checkpoint_db": Path(tmp) / "eval.sqlite"}), service=service)
         chat = agent.new_chat()
         for event in agent.stream(chat.id, question):
             if event.kind == "notice":
                 raise RuntimeError(event.value)
-        return agent.restore(chat.id)["messages"]
+        return agent.restore(chat.id)["messages"], mlflow.get_last_active_trace_id(thread_local=True)
 
 
 def with_defaults(args: dict, name: str) -> dict:
@@ -107,7 +112,7 @@ def to_ragas_messages(messages: list) -> list:
 @experiment()
 async def evaluate_agent(row):
     async with one_at_a_time:
-        messages = await asyncio.to_thread(run_agent, row["question"])
+        messages, trace_id = await asyncio.to_thread(run_agent, row["question"])
         trace = to_ragas_messages(messages)
         reference_tool_calls = [ToolCall(name=call["name"], args=with_defaults(call["args"], call["name"])) for call in row["reference_tool_calls"]]
 
@@ -122,6 +127,7 @@ async def evaluate_agent(row):
     text = response.lower()
     return {
         "id": row["id"],
+        "trace_id": trace_id,
         "bucket": row["bucket"],
         "question": row["question"],
         "response": response,
@@ -141,11 +147,29 @@ async def evaluate_agent(row):
     }
 
 
+def attach_traces(results: pd.DataFrame, run_id: str) -> None:
+    mlflow.flush_trace_async_logging()
+    traced = results.dropna(subset=["trace_id"])
+    mlflow.MlflowClient().link_traces_to_run(traced["trace_id"].tolist(), run_id)
+    for row in traced.to_dict("records"):
+        for name in SCORES:
+            judged = name in JUDGED
+            mlflow.log_feedback(
+                trace_id=row["trace_id"],
+                name=name,
+                value=row[name],
+                source=AssessmentSource(source_type="LLM_JUDGE" if judged else "CODE", source_id=JUDGE_MODEL if judged else "ragas"),
+                rationale=row["answer_correct_reason"] if name == "answer_correct" else None,
+            )
+
+
 def log_to_mlflow(results: pd.DataFrame) -> None:
-    with mlflow.start_run(run_name="ragas_agent_eval"):
-        mlflow.log_params({"agent_model": settings.active_model, "judge_model": JUDGE_MODEL, "cases": len(results)})
+    with mlflow.start_run(run_name="ragas_agent_eval") as run:
+        mlflow.log_params({"agent_model": settings.active_model, "data_source": settings.data_source, "judge_model": JUDGE_MODEL, "cases": len(results)})
         mlflow.log_metrics({f"ragas_{name}": results[name].mean() for name in SCORES})
         mlflow.log_table(results, artifact_file="ragas_results.json")
+        if "trace_id" in results:
+            attach_traces(results, run.info.run_id)
 
 
 async def main(limit: int | None, name: str, resume: bool) -> None:

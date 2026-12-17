@@ -1,0 +1,7 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "gsk_agent": "./agent/studio.py:make_graph"
+  },
+  "env": ".env"
+}

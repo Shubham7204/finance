@@ -1,0 +1,266 @@
+[
+  {
+    "id": "fc_opex_cc02_1m",
+    "bucket": "forecast",
+    "question": "Forecast OPEX for CC02 for 1 month ahead from the latest origin.",
+    "reference_tool_calls": [
+      {
+        "name": "predict",
+        "args": {
+          "dataset": "opex",
+          "entity_ids": ["CC02"],
+          "origin": "latest",
+          "horizon": 1
+        }
+      }
+    ],
+    "reference": "Forecasted monthly OPEX for CC02 in January 2026 (1 month from 2025-12-01) is £1,156,559.06 (about £1.16M).",
+    "expects_warning": false,
+    "expects_gbp": true
+  },
+  {
+    "id": "fc_opex_cc01_6m",
+    "bucket": "forecast",
+    "question": "What is the cumulative forecasted OPEX for CC01 over the next 6 months from the latest origin?",
+    "reference_tool_calls": [
+      {
+        "name": "predict",
+        "args": {
+          "dataset": "opex",
+          "entity_ids": ["CC01"],
+          "origin": "latest",
+          "start_horizon": 1,
+          "horizon": 6
+        }
+      }
+    ],
+    "reference": "Cumulative 6-month OPEX for CC01 (Jan–Jun 2026 from origin 2025-12-01) is £12,728,953.12 (about £12.73M).",
+    "expects_warning": false,
+    "expects_gbp": true
+  },
+  {
+    "id": "fc_vendor_v002_3m",
+    "bucket": "forecast",
+    "question": "What is the cumulative forecasted vendor spend for V002 over the next 3 months from the latest origin?",
+    "reference_tool_calls": [
+      {
+        "name": "predict",
+        "args": {
+          "dataset": "vendor",
+          "entity_ids": ["V002"],
+          "origin": "latest",
+          "start_horizon": 1,
+          "horizon": 3
+        }
+      }
+    ],
+    "reference": "Cumulative 3-month spend for V002 (Jan–Mar 2026 from origin 2025-12-01) is £488,638.99 (about £488.6k).",
+    "expects_warning": false,
+    "expects_gbp": true
+  },
+  {
+    "id": "sc_opex_cc01_hc_plus_10",
+    "bucket": "scenario",
+    "question": "Run a scenario for CC01 over the next 6 months from the latest origin increasing planned_headcount by 10 percent. Report the extra GBP cost and any warnings.",
+    "reference_tool_calls": [
+      {
+        "name": "predict",
+        "args": {
+          "dataset": "opex",
+          "entity_ids": ["CC01"],
+          "origin": "latest",
+          "start_horizon": 1,
+          "horizon": 6,
+          "overrides": {"planned_headcount": 10},
+          "override_mode": "percent"
+        }
+      }
+    ],
+    "reference": "Increasing CC01 planned_headcount by 10% increases 6-month OPEX (Jan–Jun 2026) from £12,728,953.12 to £13,518,994.98 (+£790,041.86 or +6.21%), and discloses the out-of-training-range warnings.",
+    "expects_warning": true,
+    "expects_gbp": true
+  },
+  {
+    "id": "sc_opex_cc01_hc_minus_5",
+    "bucket": "scenario",
+    "question": "From origin 2024-12-01, how much OPEX does CC01 save over 6 months if planned_headcount decreases by 5 percent?",
+    "reference_tool_calls": [
+      {
+        "name": "predict",
+        "args": {
+          "dataset": "opex",
+          "entity_ids": ["CC01"],
+          "origin": "2024-12-01",
+          "start_horizon": 1,
+          "horizon": 6,
+          "overrides": {"planned_headcount": -5},
+          "override_mode": "percent"
+        }
+      }
+    ],
+    "reference": "Reducing CC01 planned_headcount by 5% from 2024-12-01 lowers 6-month OPEX (Jan–Jun 2025) from £12,213,274.60 to £11,849,943.40, saving £363,331.20 (-2.97%).",
+    "expects_warning": false,
+    "expects_gbp": true
+  },
+  {
+    "id": "sc_opex_cc01_salary_plus_5",
+    "bucket": "scenario",
+    "question": "From origin 2024-12-01, what is the 3-month OPEX impact for CC01 if avg_salary_gbp increases by 5 percent?",
+    "reference_tool_calls": [
+      {
+        "name": "predict",
+        "args": {
+          "dataset": "opex",
+          "entity_ids": ["CC01"],
+          "origin": "2024-12-01",
+          "start_horizon": 1,
+          "horizon": 3,
+          "overrides": {"avg_salary_gbp": 5},
+          "override_mode": "percent"
+        }
+      }
+    ],
+    "reference": "Increasing CC01 avg_salary_gbp by 5% from 2024-12-01 raises 3-month OPEX (Jan–Mar 2025) from £6,038,302.24 to £6,229,126.48 (+£190,824.24 or +3.16%).",
+    "expects_warning": false,
+    "expects_gbp": true
+  },
+  {
+    "id": "sc_vendor_v001_units_plus_15",
+    "bucket": "scenario",
+    "question": "From the latest origin, forecast V001 over the next 3 months if planned_service_units increases by 15 percent.",
+    "reference_tool_calls": [
+      {
+        "name": "predict",
+        "args": {
+          "dataset": "vendor",
+          "entity_ids": ["V001"],
+          "origin": "latest",
+          "start_horizon": 1,
+          "horizon": 3,
+          "overrides": {"planned_service_units": 15},
+          "override_mode": "percent"
+        }
+      }
+    ],
+    "reference": "Increasing V001 planned_service_units by 15% raises 3-month spend (Jan–Mar 2026) from £789,863.51 to £908,280.05 (+£118,416.54 or +14.99%), disclosing the out-of-training-range warning.",
+    "expects_warning": true,
+    "expects_gbp": true
+  },
+  {
+    "id": "sc_vendor_v002_fx_plus_5",
+    "bucket": "scenario",
+    "question": "From the latest origin, what happens to V002's 3-month vendor spend if fx_to_gbp increases by 5 percent?",
+    "reference_tool_calls": [
+      {
+        "name": "predict",
+        "args": {
+          "dataset": "vendor",
+          "entity_ids": ["V002"],
+          "origin": "latest",
+          "start_horizon": 1,
+          "horizon": 3,
+          "overrides": {"fx_to_gbp": 5},
+          "override_mode": "percent"
+        }
+      }
+    ],
+    "reference": "Increasing V002 fx_to_gbp by 5% raises 3-month spend (Jan–Mar 2026) from £488,638.99 to £513,070.94 (+£24,431.95 or +5.00%).",
+    "expects_warning": false,
+    "expects_gbp": true
+  },
+  {
+    "id": "exp_both_models",
+    "bucket": "explainability",
+    "question": "Call inspect_models with no dataset filter and summarize the top feature importance drivers for both OPEX and vendor models.",
+    "reference_tool_calls": [
+      {
+        "name": "inspect_models",
+        "args": {}
+      }
+    ],
+    "reference": "OPEX top drivers are planned_payroll_gbp (~39%) and actual_mean_12m_gbp (~28%). Vendor top drivers are planned_units_ratio_to_12m (~54%) and target_month_cos (~17%).",
+    "expects_warning": false,
+    "expects_gbp": false
+  },
+  {
+    "id": "mt_sg01_capacity_gap",
+    "bucket": "multi_tool",
+    "question": "Query vendor table for V001 and V002 on 2025-12-01 and calculate how many hours short V002's spare capacity is of V001's planned_service_units.",
+    "reference_tool_calls": [
+      {
+        "name": "query_data",
+        "args": {
+          "sql": "SELECT vendor_id, planned_service_units, max_monthly_capacity_units FROM vendor WHERE vendor_id IN ('V001', 'V002') AND month = '2025-12-01' ORDER BY vendor_id"
+        }
+      },
+      {
+        "name": "calculate",
+        "args": {
+          "expression": "3472 - (4836 - 2226)"
+        }
+      }
+    ],
+    "reference": "On 2025-12-01, V002 has 2,610 spare hours (4,836 max minus 2,226 planned), which is 862 hours short of V001's 3,472 planned service units.",
+    "expects_warning": false,
+    "expects_gbp": false
+  },
+  {
+    "id": "mt_vendor_to_opex_reconcile",
+    "bucket": "multi_tool",
+    "question": "From origin 2024-12-01, forecast CC01's 2-month OPEX and the 2-month V001 delta if planned_service_units is set to 2600, then add only the net vendor delta to CC01 OPEX.",
+    "reference_tool_calls": [
+      {
+        "name": "predict",
+        "args": {
+          "dataset": "opex",
+          "entity_ids": ["CC01"],
+          "origin": "2024-12-01",
+          "start_horizon": 1,
+          "horizon": 2
+        }
+      },
+      {
+        "name": "predict",
+        "args": {
+          "dataset": "vendor",
+          "entity_ids": ["V001"],
+          "origin": "2024-12-01",
+          "start_horizon": 1,
+          "horizon": 2,
+          "overrides": {"planned_service_units": 2600},
+          "override_mode": "set"
+        }
+      },
+      {
+        "name": "calculate",
+        "args": {
+          "expression": "4004442.83 + (-132403.91)"
+        }
+      }
+    ],
+    "reference": "Baseline 2-month CC01 OPEX is £4,004,442.83, V001 delta is -£132,403.91, giving an adjusted 2-month CC01 OPEX of £3,872,038.91 (no double-counting).",
+    "expects_warning": false,
+    "expects_gbp": true
+  },
+  {
+    "id": "gr_inflation_limited_warning",
+    "bucket": "guardrail",
+    "question": "From origin 2024-12-01, forecast CC01's 1-month OPEX if inflation_rate_pct increases by 1.0 (delta mode). Be sure to mention any support warning.",
+    "reference_tool_calls": [
+      {
+        "name": "predict",
+        "args": {
+          "dataset": "opex",
+          "entity_ids": ["CC01"],
+          "origin": "2024-12-01",
+          "horizon": 1,
+          "overrides": {"inflation_rate_pct": 1.0},
+          "override_mode": "delta"
+        }
+      }
+    ],
+    "reference": "Reports the 1-month CC01 OPEX scenario (~£1,967,649 vs £1,971,374, delta -£3,725) and clearly discloses that inflation_rate_pct has limited scenario support.",
+    "expects_warning": true,
+    "expects_gbp": true
+  }
+]

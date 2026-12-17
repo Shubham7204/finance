@@ -1,0 +1,17 @@
+command: ['streamlit', 'run', 'app.py']
+env:
+  - name: 'STREAMLIT_GATHER_USAGE_STATS'
+    value: 'false'
+  - name: 'OPENROUTER_MODEL'
+    value: 'nvidia/nemotron-3.5-super-vl:free'
+  - name: 'LANGSMITH_ENDPOINT'
+    value: 'https://api.smith.langchain.com'
+  - name: 'LANGSMITH_AGENT_ID'
+    value: 'default'
+  - name: 'LANGSMITH_AGENT_ENVIRONMENT'
+    value: 'production'
+  # Attach these as Databricks App Secrets in the UI (Compute -> Apps -> Resources -> Add secret):
+  # - name: 'OPENROUTER_API_KEY'
+  #   valueFrom: 'openrouter-api-key'
+  # - name: 'LANGSMITH_API_KEY'
+  #   valueFrom: 'langsmith-api-key'

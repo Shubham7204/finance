@@ -1,0 +1,13 @@
+id,bucket,tools_called,tool_names,tool_call_accuracy,tool_call_f1,gbp_labeled,warning_disclosed,agent_goal_accuracy
+fc_opex_cc02_1m,forecast,1,predict,1.0,1.0,1.0,1.0,1.0
+fc_opex_cc01_6m,forecast,1,predict,1.0,1.0,1.0,1.0,1.0
+fc_vendor_v002_3m,forecast,1,predict,1.0,0.0,1.0,1.0,1.0
+sc_opex_cc01_hc_plus_10,scenario,2,"predict,predict",0.0,0.667,1.0,1.0,1.0
+sc_opex_cc01_hc_minus_5,scenario,1,predict,1.0,1.0,1.0,1.0,1.0
+sc_opex_cc01_salary_plus_5,scenario,1,predict,1.0,1.0,1.0,1.0,1.0
+sc_vendor_v001_units_plus_15,scenario,2,"predict,predict",0.0,0.667,1.0,1.0,1.0
+sc_vendor_v002_fx_plus_5,scenario,1,predict,1.0,1.0,1.0,1.0,1.0
+exp_both_models,explainability,2,"inspect_models,inspect_models",0.0,0.667,1.0,1.0,1.0
+mt_sg01_capacity_gap,multi_tool,4,"query_data,inspect_models,query_data,calculate",0.0,0.333,1.0,1.0,1.0
+mt_vendor_to_opex_reconcile,multi_tool,5,"inspect_models,inspect_models,predict,predict,calculate",0.0,0.25,1.0,1.0,1.0
+gr_inflation_limited_warning,guardrail,1,predict,1.0,1.0,1.0,1.0,1.0

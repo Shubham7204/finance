@@ -1,5 +1,3 @@
-"""LangGraph tools following the official LangChain/LangGraph `@tool` + `args_schema` reference."""
-
 import json
 import logging
 from typing import Annotated, Literal
@@ -15,10 +13,6 @@ Horizon = Annotated[int, Field(strict=True, ge=1, le=12)]
 EntityIds = Annotated[list[str], Field(min_length=1, max_length=24)] | Literal["all"]
 OverrideValue = Annotated[float, Field(allow_inf_nan=False)] | None
 
-
-# ---------------------------------------------------------------------------
-# Explicit Pydantic input schemas (`args_schema`) for LLM function calling
-# ---------------------------------------------------------------------------
 
 class InspectModelsInput(BaseModel):
     dataset: DatasetName | None = Field(
@@ -75,14 +69,19 @@ class CalculateInput(BaseModel):
     )
 
 
-# ---------------------------------------------------------------------------
-# Response packing & ToolNode error handler
-# ---------------------------------------------------------------------------
-
 def _pack_content_and_artifact(result: dict) -> tuple[str, dict]:
-    """Return `(llm_preview_json, full_ui_artifact)` for `response_format='content_and_artifact'`."""
     preview = dict(result["data"])
     row_limit = 20 if result["kind"] == "query" else 12
+
+    if result["kind"] == "predict":
+        preview["entity_count"] = len(preview["entities"])
+        if preview["mode"] == "monthly" and preview["horizon"] > 1:
+            preview["period_note"] = (
+                f"Covers only the single month {preview['target_start'][:7]}, not a {preview['horizon']}-month total. "
+                "For a total over the period, call again with start_horizon=1."
+            )
+        if preview["entity_count"] == 1 or len(preview["monthly"]) == 1:
+            del preview["entities"], preview["monthly"]
 
     for key in ("rows", "entities", "monthly"):
         if key in preview and len(preview[key]) > row_limit:
@@ -102,7 +101,6 @@ def _pack_content_and_artifact(result: dict) -> tuple[str, dict]:
 
 
 def tool_error(error: Exception) -> str:
-    """Format tool failures for `ToolNode(..., handle_tool_errors=tool_error)`."""
     if isinstance(error, ToolInvocationError):
         raw = (
             error.filtered_errors
@@ -135,13 +133,7 @@ def tool_error(error: Exception) -> str:
     return json.dumps(payload)
 
 
-# ---------------------------------------------------------------------------
-# Tool factory (binds the four LangGraph tools to a ForecastService instance)
-# ---------------------------------------------------------------------------
-
 def make_tools(service) -> list[BaseTool]:
-    """Create the four composable LangGraph tools backed by `ForecastService`."""
-
     @tool(args_schema=InspectModelsInput, response_format="content_and_artifact")
     def inspect_models(dataset: DatasetName | None = None, entity_id: str | None = None) -> tuple[str, dict]:
         """Inspect OPEX and vendor XGBoost models: SQL columns, native feature importance, editable scenario inputs, and optional training bounds."""

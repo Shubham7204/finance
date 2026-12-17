@@ -1,14 +1,14 @@
+import json
 from math import fsum
 
 import pytest
+from conftest import call
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 
 from gsk.agent.state import AgentState
 from gsk.agent.tools import make_tools
 from gsk.forecasting import HORIZONS, predict_from_history
-
-from conftest import call
 
 ORIGIN = "2024-12-01"
 
@@ -66,27 +66,22 @@ def test_predict_scenarios_support_set_percent_delta_and_warnings(service):
     assert pct["period_totals"]["reference_gbp"] == pytest.approx(ref, abs=0.001)
     assert pct["period_totals"]["delta_gbp"] == pytest.approx(pct["period_totals"]["scenario_gbp"] - ref, abs=0.001)
 
-    # Out-of-distribution input produces a soft warning instead of crashing.
     ood = service.predict("opex", ["CC01"], ORIGIN, horizon=1, overrides={"planned_headcount": 1000})["data"]
     assert any("outside training range" in w for w in ood["warnings"])
 
-    # Limited-support lever is disclosed in warnings.
     infl = service.predict("opex", ["CC01"], ORIGIN, horizon=1,
                            overrides={"inflation_rate_pct": 1.0}, override_mode="delta")["data"]
     assert any("limited" in w for w in infl["warnings"])
 
-    # Extrapolation check: V001 +15% volume at latest origin scales monotonically upward.
     extrap = service.predict(
         "vendor", ["V001"], "latest", horizon=3, start_horizon=1,
         overrides={"planned_service_units": 15}, override_mode="percent",
     )["data"]
     assert extrap["period_totals"]["delta_pct"] > 10.0
 
-    # Excluded budget lever is rejected.
     with pytest.raises(ValueError, match="not an editable scenario input"):
         service.predict("opex", ["CC01"], ORIGIN, horizon=1, overrides={"monthly_opex_budget_gbp": 1_000_000})
 
-    # Invalid override_mode, overflow to inf, and out-of-range early origins are rejected cleanly.
     with pytest.raises(ValueError, match="Invalid override_mode"):
         service.predict("opex", ["CC01"], ORIGIN, horizon=1, overrides={"planned_headcount": 10}, override_mode="bogus")
     with pytest.raises(ValueError, match="violates allowed bounds"):
@@ -96,7 +91,6 @@ def test_predict_scenarios_support_set_percent_delta_and_warnings(service):
 
 
 def test_query_data_supports_analytics_reconciliation_and_blocks_writes(service):
-    # Entity discovery & historical ranking
     top_it = service.query(
         "SELECT vendor_id, vendor_name, ROUND(SUM(actual_vendor_spend_gbp), 2) AS total_gbp "
         "FROM vendor WHERE cost_center_id = 'CC01' AND month BETWEEN '2025-01-01' AND '2025-12-01' "
@@ -105,7 +99,6 @@ def test_query_data_supports_analytics_reconciliation_and_blocks_writes(service)
     assert [r["vendor_id"] for r in top_it["rows"]] == ["V001", "V002", "V003"]
     assert top_it["rows"][0]["total_gbp"] == pytest.approx(3_191_770.79, abs=0.01)
 
-    # Penny-exact vendor-to-OPEX historical reconciliation via SQL JOIN
     reconcile = service.query(
         "SELECT COUNT(*) AS months, MAX(ABS(v.vendor_sum - o.vendor_expense_gbp)) AS max_gap "
         "FROM opex o JOIN ("
@@ -116,7 +109,6 @@ def test_query_data_supports_analytics_reconciliation_and_blocks_writes(service)
     )["data"]["rows"][0]
     assert reconcile["months"] == 480 and reconcile["max_gap"] < 0.01
 
-    # Read-only enforcement blocks writes, DDL, PRAGMA, and multi-statement SQL
     for forbidden in (
         "DELETE FROM opex",
         "DROP TABLE vendor",
@@ -143,3 +135,24 @@ def test_calculate_safe_arithmetic(service):
     ):
         with pytest.raises(ValueError):
             service.calculate(invalid)
+
+
+def test_predict_preview_reports_every_entity_without_duplicates(service):
+    predict = next(item for item in make_tools(service) if item.name == "predict")
+    message = predict.invoke(call("predict", {"dataset": "vendor"}).tool_calls[0])
+    preview = json.loads(message.content)["data"]
+    assert preview["entity_count"] == 24 and preview["rows_total"] == 24 and len(preview["rows"]) == 12
+    assert "entities" not in preview and "monthly" not in preview
+    assert len(message.artifact["data"]["entities"]) == 24
+
+
+def test_single_month_preview_says_it_is_not_a_total(service):
+    predict = next(item for item in make_tools(service) if item.name == "predict")
+
+    def preview(**args):
+        message = predict.invoke(call("predict", {"dataset": "opex", "entity_ids": ["CC01"], **args}).tool_calls[0])
+        return json.loads(message.content)["data"]
+
+    assert "not a 6-month total" in preview(horizon=6)["period_note"]
+    assert "period_note" not in preview(horizon=6, start_horizon=1)
+    assert "period_note" not in preview(horizon=1)

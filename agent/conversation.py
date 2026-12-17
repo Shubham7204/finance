@@ -1,30 +1,21 @@
-"""SQLite-backed thread manager and LangGraph streaming bridge.
-
-Follows the official LangGraph persistence and streaming APIs:
-- `SqliteSaver(conn)` for thread checkpointing
-- `RunnableConfig` with `configurable={"thread_id": chat_id}`
-- `CompiledStateGraph.copy(update={"checkpointer": ...})` to reuse one compiled graph
-- `graph.stream(..., config, stream_mode=["messages", "updates"])`
-"""
-
+import sqlite3
+import time
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from functools import cached_property
-import sqlite3
 from threading import Lock
-import time
 from typing import Any, Iterator, Literal
 from uuid import uuid4
 
+import langsmith as ls
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite import SqliteSaver
-import langsmith as ls
 from langsmith import tracing_context
 
 from gsk.agent.config import Settings
 from gsk.agent.graph import build_graph
-from gsk.agent.openrouter import openrouter
+from gsk.agent.llm import build_llm
 from gsk.agent.service import ForecastService
 from gsk.agent.state import is_tool_request, tool_result, visible_text
 
@@ -44,7 +35,6 @@ class Event:
 
 
 def _events_from_message(message) -> Iterator[Event]:
-    """Convert a completed LangGraph node message into clean UI events."""
     if isinstance(message, ToolMessage):
         yield Event("tool", {"name": message.name, "result": tool_result(message)})
         return
@@ -63,8 +53,6 @@ def _events_from_message(message) -> Iterator[Event]:
 
 
 class Conversations:
-    """Manages saved SQLite threads and streams turns through the LangGraph ReAct agent."""
-
     def __init__(self, settings: Settings, *, model=None, service: ForecastService | None = None):
         self.settings = settings
         self._model = model
@@ -78,12 +66,11 @@ class Conversations:
 
     @cached_property
     def llm(self):
-        return self._model if self._model is not None else openrouter(self.settings)
+        return self._model or build_llm(self.settings)
 
     @cached_property
     def _base_graph(self):
-        """Compile the StateGraph once; bind per-turn SQLite checkpointers via `.copy()`."""
-        return build_graph(self.service, self.llm, self.settings, saver=None)
+        return build_graph(self.service, self.llm, self.settings)
 
     @cached_property
     def _langsmith_client(self) -> ls.Client | None:
@@ -109,7 +96,11 @@ class Conversations:
 
     @property
     def ready(self) -> bool:
-        return self._model is not None or self.settings.openrouter_api_key is not None
+        return (
+            self._model is not None
+            or self.settings.llm_provider == "databricks"
+            or self.settings.groq_api_key is not None
+        )
 
     @contextmanager
     def _db(self):
@@ -121,8 +112,12 @@ class Conversations:
                         conn.execute("PRAGMA synchronous=NORMAL")
                         with conn:
                             conn.execute(
-                                "CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, updated REAL NOT NULL)"
+                                "CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, "
+                                "updated REAL NOT NULL, owner TEXT NOT NULL DEFAULT 'local')"
                             )
+                            columns = {row[1] for row in conn.execute("PRAGMA table_info(chats)")}
+                            if "owner" not in columns:
+                                conn.execute("ALTER TABLE chats ADD COLUMN owner TEXT NOT NULL DEFAULT 'local'")
                         self._chats_ready = True
             yield conn
 
@@ -139,19 +134,20 @@ class Conversations:
         if exists is None:
             raise ValueError("Choose an existing chat or start a new chat.")
 
-    def chats(self) -> list[Chat]:
+    def chats(self, owner: str = "local") -> list[Chat]:
         with self._db() as conn:
-            rows = conn.execute("SELECT id, title FROM chats ORDER BY updated DESC, id").fetchall()
+            rows = conn.execute(
+                "SELECT id, title FROM chats WHERE owner = ? ORDER BY updated DESC, id", (owner,)
+            ).fetchall()
             return [Chat(*row) for row in rows]
 
-    def new_chat(self) -> Chat:
+    def new_chat(self, owner: str = "local") -> Chat:
         chat = Chat(uuid4().hex, "New chat")
         with self._db() as conn, conn:
-            conn.execute("INSERT INTO chats VALUES (?, ?, ?)", (chat.id, chat.title, time.time()))
+            conn.execute("INSERT INTO chats (id, title, updated, owner) VALUES (?, ?, ?, ?)", (chat.id, chat.title, time.time(), owner))
         return chat
 
     def restore(self, chat_id: str) -> dict:
-        """Load saved messages for a thread without requiring an active LLM provider key."""
         with self._db() as conn:
             self._require_chat(conn, chat_id)
             snapshot = SqliteSaver(conn).get_tuple(self._thread_config(chat_id))
@@ -160,7 +156,6 @@ class Conversations:
         return {"messages": snapshot.checkpoint["channel_values"].get("messages", [])}
 
     def stream(self, chat_id: str, prompt: str) -> Iterator[Event]:
-        """Run one user turn through the compiled LangGraph agent and stream UI events."""
         prompt = prompt.strip()
         if not prompt or len(prompt) > self.settings.max_prompt_chars:
             raise ValueError(f"Enter a message of 1–{self.settings.max_prompt_chars} characters.")
@@ -190,11 +185,9 @@ class Conversations:
             events = graph.stream(
                 {"messages": [HumanMessage(content=prompt)]},
                 config,
-                stream_mode=["messages", "updates"],
+                stream_mode="updates",
             )
-            for mode, update in events:
-                if mode != "updates":
-                    continue
+            for update in events:
                 for node_output in update.values():
                     for message in (node_output or {}).get("messages", []):
                         yield from _events_from_message(message)

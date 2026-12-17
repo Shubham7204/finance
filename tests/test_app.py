@@ -1,10 +1,9 @@
+from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage
 from streamlit.testing.v1 import AppTest
 
 from gsk.agent.config import ROOT, Settings
 from gsk.agent.conversation import Conversations
-
-from conftest import ScriptedModel, call
 
 
 def test_streamlit_chat_traces_and_thread_switch(monkeypatch, settings, service):
@@ -43,4 +42,4 @@ def test_streamlit_can_open_without_provider_key(monkeypatch, settings):
     monkeypatch.setattr(Settings, "from_env", classmethod(lambda cls: settings))
     app = AppTest.from_file(ROOT / "app.py", default_timeout=30).run()
     assert not app.exception
-    assert any("OPENROUTER_API_KEY" in item.value for item in app.info)
+    assert any("GROQ_API_KEY" in item.value for item in app.info)

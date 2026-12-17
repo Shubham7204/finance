@@ -1,27 +1,14 @@
-"""LangGraph ReAct agent following the official LangGraph 1.x Graph API.
-
-Uses native `StateGraph`, `MessagesState`, `ToolNode`, `tools_condition`, and `Command`:
-
-    START -> begin -> assistant --(tools_condition == END)--> END
-                         ^  |
-                         |  +--(within limits)--------------> tools (native ToolNode) -> assistant
-                         |  +--(limit hit)------------------> limit --(Command)--> assistant | END
-                         +-------------------------------------------------------+
-"""
-
 import json
 import logging
 import time
 from typing import Literal
 
-from httpx import TimeoutException
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import RunnableConfig
-from langgraph.graph import END, MessagesState, START, StateGraph
+from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.types import Command
-from openai import APIConnectionError, APIStatusError
 
 from gsk.agent.config import Settings
 from gsk.agent.prompts import SYSTEM_PROMPT
@@ -33,12 +20,7 @@ LOGGER = logging.getLogger(__name__)
 MAX_HISTORY_TURNS = 8
 
 
-# ---------------------------------------------------------------------------
-# Message & guardrail helpers
-# ---------------------------------------------------------------------------
-
 def _current_turn(messages: list) -> list:
-    """Return messages from the latest HumanMessage through the end of history."""
     for idx in range(len(messages) - 1, -1, -1):
         if isinstance(messages[idx], HumanMessage):
             return messages[idx:]
@@ -46,7 +28,6 @@ def _current_turn(messages: list) -> list:
 
 
 def _executed_tool_calls(messages: list) -> int:
-    """Count tool calls already executed in the current turn."""
     return sum(
         1
         for msg in _current_turn(messages)
@@ -55,7 +36,6 @@ def _executed_tool_calls(messages: list) -> int:
 
 
 def _split_into_turns(messages: list) -> list[list]:
-    """Group flat message history into chronological user turns."""
     turns: list[list] = []
     for msg in messages:
         if isinstance(msg, HumanMessage):
@@ -66,7 +46,6 @@ def _split_into_turns(messages: list) -> list[list]:
 
 
 def _is_complete_turn(turn: list) -> bool:
-    """Return True when every AI tool call in the turn has a matching ToolMessage."""
     open_calls: set[str] = set()
     for msg in turn:
         if isinstance(msg, AIMessage):
@@ -81,7 +60,6 @@ def _is_complete_turn(turn: list) -> bool:
 
 
 def _compact_tool_message(msg: ToolMessage) -> ToolMessage:
-    """Trim large tool payloads so older turns still fit inside the token budget."""
     if not isinstance(msg.content, str) or len(msg.content) <= 2200:
         return msg
     body = tool_result(msg, full=False)
@@ -94,14 +72,13 @@ def _compact_tool_message(msg: ToolMessage) -> ToolMessage:
 
 
 def _system_message(settings: Settings, *, finalize: bool) -> SystemMessage:
-    instructions = f"{SYSTEM_PROMPT}\nConfigured provider: OpenRouter ({settings.openrouter_model})"
+    instructions = f"{SYSTEM_PROMPT}\nConfigured provider: {settings.provider_label} ({settings.active_model})"
     if finalize:
         instructions += "\nFinal response step: summarize the completed tool results clearly and note anything unfinished."
     return SystemMessage(content=instructions)
 
 
 def _prepare_messages(state: AgentState, settings: Settings) -> list | None:
-    """Build system prompt + recent complete turns fitting within `context_tokens`."""
     system = _system_message(settings, finalize=False)
     kept: list = []
     for turn in reversed(_split_into_turns(state["messages"])[-MAX_HISTORY_TURNS:]):
@@ -116,7 +93,6 @@ def _prepare_messages(state: AgentState, settings: Settings) -> list | None:
 
 
 def _summary_messages(state: AgentState, settings: Settings, *, compact: bool = False) -> list:
-    """Collapse the current turn's tool outputs into one prompt for the final summary step."""
     turn = _current_turn(state["messages"])
     tool_msgs = [m for m in turn[1:] if isinstance(m, ToolMessage)]
     if compact:
@@ -130,7 +106,6 @@ def _summary_messages(state: AgentState, settings: Settings, *, compact: bool = 
 
 
 def _stop_message(state: AgentState, reason: str) -> AIMessage:
-    """Build a clear notice explaining which execution limit was reached."""
     completed = [
         (msg.name or "tool").replace("_", " ")
         for msg in _current_turn(state["messages"])
@@ -144,49 +119,33 @@ def _stop_message(state: AgentState, reason: str) -> AIMessage:
     )
 
 
-def _provider_error(exc: Exception) -> AIMessage:
-    """Convert a provider/network exception into a concise user-facing AIMessage."""
-    status = exc.status_code if isinstance(exc, APIStatusError) else None
-    detail = f"HTTP {status}" if status is not None else type(exc).__name__
-    is_provider_exc = isinstance(exc, (APIStatusError, APIConnectionError, TimeoutException))
-    LOGGER.warning("OpenRouter request failed: %s", detail, exc_info=not is_provider_exc)
+def _provider_error(exc: Exception, provider: str) -> AIMessage:
+    status = getattr(exc, "status_code", None)
+    detail = f"HTTP {status}" if status else type(exc).__name__
+    LOGGER.warning("%s request failed: %s", provider, detail, exc_info=status is None)
 
-    if status == 429:
-        advice = "The provider rate limit was reached. Try again later."
+    if status in (413, 429):
+        advice = "The provider rate limit was reached. Wait a minute and try again."
     elif status in (401, 403):
         advice = "Check the API key and model access."
     else:
         advice = "Try the request again in a follow-up."
 
     return AIMessage(
-        content=f"OpenRouter could not complete the request ({detail}). {advice}",
-        additional_kwargs={"provider_error": f"OpenRouter {detail}"},
+        content=f"{provider} could not complete the request ({detail}). {advice}",
+        additional_kwargs={"provider_error": f"{provider} {detail}"},
     )
 
 
 def _invoke_model(chat, messages: list, config: RunnableConfig, state: AgentState, settings: Settings) -> AIMessage:
-    """Invoke the chat model with bounded retries on transient timeouts or 5xx errors."""
-    for attempt in range(settings.model_retries + 1):
-        remaining = state["deadline"] - time.time()
-        if remaining <= 0:
-            return _stop_message(state, "turn time limit")
-        try:
-            answer = chat.invoke(messages, config, timeout=min(settings.model_timeout, remaining))
-            return _stop_message(state, "turn time limit") if time.time() >= state["deadline"] else answer
-        except Exception as exc:
-            if time.time() >= state["deadline"]:
-                return _stop_message(state, "turn time limit")
-            status = exc.status_code if isinstance(exc, APIStatusError) else None
-            transient = isinstance(exc, (TimeoutException, APIConnectionError)) or (
-                status is not None and 500 <= status < 600
-            )
-            if transient and attempt < settings.model_retries:
-                continue
-            return _provider_error(exc)
+    try:
+        answer = chat.invoke(messages, config)
+    except Exception as exc:
+        answer = _provider_error(exc, settings.provider_label)
+    return _stop_message(state, "turn time limit") if time.time() >= state["deadline"] else answer
 
 
 def _limit_exceeded(state: AgentState, settings: Settings) -> str | None:
-    """Return a reason string if the pending tool batch exceeds any turn limit."""
     if time.time() >= state["deadline"]:
         return "turn time limit"
     if state["steps"] >= settings.max_model_steps:
@@ -197,12 +156,7 @@ def _limit_exceeded(state: AgentState, settings: Settings) -> str | None:
     return None
 
 
-# ---------------------------------------------------------------------------
-# LangGraph Graph API definition
-# ---------------------------------------------------------------------------
-
-def build_graph(service: ForecastService, model, settings: Settings, saver=None):
-    """Build and compile the GSK ReAct agent using LangGraph's Graph API."""
+def build_graph(service: ForecastService, model, settings: Settings):
     tools = make_tools(service)
     model_with_tools = model.bind_tools(tools)
 
@@ -279,7 +233,7 @@ def build_graph(service: ForecastService, model, settings: Settings, saver=None)
         .add_edge("begin", "assistant")
         .add_conditional_edges("assistant", should_continue)
         .add_edge("tools", "assistant")
-        .compile(checkpointer=saver)
+        .compile()
     )
     graph.step_timeout = settings.turn_timeout
     return graph

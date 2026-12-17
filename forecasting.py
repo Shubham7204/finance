@@ -1,11 +1,9 @@
-"""Minimal registry-driven feature preparation and inference for GSK XGBoost models."""
-
-from functools import lru_cache
 import hashlib
 import json
+import pickle
+from functools import lru_cache
 from numbers import Real
 from pathlib import Path
-import pickle
 
 import numpy as np
 import pandas as pd
@@ -15,6 +13,7 @@ DATE = "month"
 HORIZON = "forecast_horizon"
 HORIZONS = tuple(range(1, 13))
 DERIVED = {"planned_payroll_gbp", "contract_rate_gbp", "planned_service_cost_gbp"}
+CONTRACT_RATE = "contract_unit_rate_local"
 VALID_OVERRIDE_MODES = {"set", "percent", "delta"}
 
 
@@ -47,7 +46,6 @@ def _load_forecaster_cached(dataset: str, artifact_dir: Path):
 
 
 def load_forecaster(dataset: str, artifact_dir: str | Path = ROOT / "pickle"):
-    """Load and cache a locally produced pipeline after verifying its registry checksum."""
     return _load_forecaster_cached(dataset, _resolve_dir(artifact_dir))
 
 
@@ -62,7 +60,6 @@ def _native_importance_cached(dataset: str, artifact_dir: Path) -> tuple[dict, .
 
     for idx, raw_name in enumerate(pre.get_feature_names_out()):
         col_name = raw_name.split("__", 1)[-1]
-        # Support both pandas-named features (set_output="pandas") and legacy positional f{idx} keys.
         gain = gains.get(raw_name, gains.get(col_name, gains.get(f"f{idx}", 0.0)))
         split = splits.get(raw_name, splits.get(col_name, splits.get(f"f{idx}", 0)))
 
@@ -85,7 +82,6 @@ def _native_importance_cached(dataset: str, artifact_dir: Path) -> tuple[dict, .
 
 
 def native_importance(dataset: str, artifact_dir: str | Path = ROOT / "pickle") -> list[dict]:
-    """Extract native XGBoost total gain share and split count directly from the fitted pipeline."""
     return [dict(item) for item in _native_importance_cached(dataset, _resolve_dir(artifact_dir))]
 
 
@@ -127,9 +123,21 @@ def read_history(dataset: str, *, end=None, data_dir: str | Path = ROOT / "data"
     return frame
 
 
+def _carry_forward_contract_rate(rows: pd.DataFrame, panel: pd.DataFrame, entity: str) -> dict[str, float]:
+    if CONTRACT_RATE not in rows:
+        return {}
+    filled = {}
+    for idx in rows.index[rows[CONTRACT_RATE].isna()]:
+        name, origin = rows.at[idx, entity], rows.at[idx, DATE]
+        known = panel.loc[name, CONTRACT_RATE]
+        known = known[known.index < origin].dropna()
+        if not known.empty:
+            rows.at[idx, CONTRACT_RATE] = filled[name] = float(known.iloc[-1])
+    return filled
+
+
 def prepare_origin(history: pd.DataFrame, dataset: str, origin, entity_ids=None,
                    artifact_dir: str | Path = ROOT / "pickle") -> pd.DataFrame:
-    """Reconstruct origin-time lag and rolling features for one forecast origin month."""
     _, entry = load_forecaster(dataset, artifact_dir)
     entity, target = entry["entity_column"], entry["target_column"]
     snap_cols, cat_cols = _snapshot_columns(entry)
@@ -181,6 +189,7 @@ def prepare_origin(history: pd.DataFrame, dataset: str, origin, entity_ids=None,
     rows = features.loc[has_obs].reset_index()
     rows = rows.loc[rows[DATE].eq(origin)].copy()
     rows[entity] = rows[entity].astype(object)
+    carried = _carry_forward_contract_rate(rows, panel, entity)
     angle = 2 * np.pi * (origin.month - 1) / 12
     rows["origin_month_sin"], rows["origin_month_cos"] = np.sin(angle), np.cos(angle)
 
@@ -193,6 +202,11 @@ def prepare_origin(history: pd.DataFrame, dataset: str, origin, entity_ids=None,
         rows = rows.set_index(entity).loc[requested].reset_index()
     if rows.empty:
         raise ValueError(f"No {dataset} observations available by {origin.date()}.")
+    currency = dict(zip(rows[entity], rows.get("contract_currency", [])))
+    rows.attrs["warnings"] = [
+        f"{name}: contract rate is missing for the prior month; the last known rate ({rate:g} {currency[name]}) was used."
+        for name, rate in carried.items() if name in set(rows[entity])
+    ]
     return rows
 
 
@@ -242,7 +256,7 @@ def _apply_overrides(rows: pd.DataFrame, overrides: dict, entry: dict, mode: str
     return modified, assumptions
 
 
-def _with_horizon(rows: pd.DataFrame, horizon: int) -> pd.DataFrame:
+def with_horizon(rows: pd.DataFrame, horizon: int) -> pd.DataFrame:
     check_horizon(horizon)
     target = rows[DATE] + pd.DateOffset(months=int(horizon))
     angle = 2 * np.pi * (target.dt.month - 1) / 12
@@ -291,7 +305,6 @@ def _collect_warnings(inputs: pd.DataFrame, overrides: dict, entry: dict) -> lis
 
 
 def _reconstruct_gbp(raw_preds: np.ndarray, inputs: pd.DataFrame, entry: dict) -> np.ndarray:
-    """Invert any target transform (`residual` or `ratio`) back into GBP."""
     transform = entry.get("target_transform", "identity")
     base_col = entry.get("target_base_feature")
     if transform == "residual" and base_col:
@@ -310,16 +323,15 @@ def score_origin_rows(
     override_mode: str = "set",
     artifact_dir: str | Path = ROOT / "pickle",
 ) -> pd.DataFrame:
-    """Run XGBoost inference directly on pre-built origin rows (avoids redundant feature prep)."""
     model, entry = load_forecaster(dataset, artifact_dir)
     rows = origin_rows
-    assumptions, warnings = {}, []
+    assumptions, warnings = {}, list(origin_rows.attrs.get("warnings", []))
     if overrides:
         rows, assumptions = _apply_overrides(rows, overrides, entry, override_mode)
 
-    inputs = pd.concat([_with_horizon(rows, h) for h in horizons], ignore_index=True)
+    inputs = pd.concat([with_horizon(rows, h) for h in horizons], ignore_index=True)
     if overrides:
-        warnings = _collect_warnings(inputs, overrides, entry)
+        warnings += _collect_warnings(inputs, overrides, entry)
 
     columns = [f["name"] for f in entry["input_schema"]]
     raw_preds = model.predict(inputs[columns]).astype(np.float64)
@@ -350,7 +362,6 @@ def forecast_months(history, dataset: str, origin, horizons, *, entity_ids=None,
 
 def predict_from_history(history, dataset: str, origin, horizon: int, *, entity_ids=None,
                          overrides=None, override_mode: str = "set", artifact_dir: str | Path = ROOT / "pickle"):
-    """Forecast a single target month. Pass None for the configured CSV history."""
     return forecast_months(
         history, dataset, origin, (horizon,),
         entity_ids=entity_ids, overrides=overrides, override_mode=override_mode, artifact_dir=artifact_dir,

@@ -5,10 +5,10 @@ from gsk.agent.conversation import Conversations
 
 
 @pytest.mark.live
-def test_live_openrouter_forecast_and_followup(settings, service):
+def test_live_groq_forecast_and_followup(settings, service):
     active = Settings.from_env()
-    if active.openrouter_api_key is None:
-        pytest.skip("GSK OpenRouter credentials are unavailable.")
+    if active.groq_api_key is None:
+        pytest.skip("GSK Groq credentials are unavailable.")
     active = active.model_copy(update={"checkpoint_db": settings.checkpoint_db, "tracing": False})
     agent = Conversations(active, service=service)
     chat = agent.new_chat()

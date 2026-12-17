@@ -1,36 +1,57 @@
 # GSK spend forecasting
 
-The Streamlit chat runs a single LangGraph ReAct agent over the trained OPEX and vendor XGBoost pipelines using four composable tools rather than hardcoded workflows. See the [agent specification](specs/04_agent_development.md) and [model review](specs/03_model_development_findings.md).
+A Streamlit chat over two XGBoost models (departmental OPEX and vendor spend), run by a LangGraph agent with four tools. The same code runs on a laptop and as a Databricks App.
 
-## Architecture
+| | Local | Databricks App |
+|---|---|---|
+| LLM | Groq `openai/gpt-oss-120b` | `databricks-gpt-oss-120b` |
+| Data | `data/*.csv` | Delta tables in `workspace.gsk_finance` |
+| Models | `pickle/*.pkl` | Unity Catalog `opex_xgboost`, `vendor_xgboost` |
+| Traces | MLflow, when `GSK_MLFLOW_EXPERIMENT` is set | MLflow |
 
-- **`gsk/forecasting.py`** — Minimal registry-driven feature reconstruction and cached `.pkl` inference (`predict_from_history`, `forecast_months`, `score_origin_rows`, `native_importance`). Driven directly from `pickle/model_registry.json` with no duplicated dataset schemas.
-- **Four composable tools (`gsk/agent/tools.py`, `gsk/agent/service.py`)**:
-  - `inspect_models`: model metadata, SQL table columns, native XGBoost gain importance extracted directly from the fitted `.pkl`, editable scenario inputs, and observed training ranges.
-  - `query_data`: read-only SQLite SQL over the `opex` and `vendor` CSV tables for entity lookup, historical spend, prior-month vendor capacity/quality/contract facts, and vendor-to-OPEX reconciliation.
-  - `predict`: unified monthly (`start_horizon` omitted) and cumulative (`start_horizon..horizon`) forecasting and conditional scenario comparison (`overrides` with `set`, `percent`, or `delta`, returning structured support/OOD warnings).
-  - `calculate`: safe AST arithmetic evaluator for combining deltas, spare capacity, and one-time switching costs.
-- **`gsk/agent/graph.py` & `conversation.py`** — LangGraph `StateGraph` with bounded context, retries, step/tool/time limits, a reserved tool-less final summary step, and SQLite conversation persistence (`SqliteSaver`).
-- **`gsk/app.py`** — Streamlit chat UI with saved threads, streaming tool progress, and collapsible exact tool traces (tables, line/bar charts, SQL previews, and warnings).
+## Layout
+
+- `app.py`: Streamlit UI
+- `agent/`: LangGraph graph, tools, prompt, LLM client and Databricks connection
+- `forecasting.py`: feature preparation and XGBoost inference
+- `notebooks/`: EDA and model training
+- `eval/`: RAGAS evaluation
+- `databricks/`: upload tables, register models, deploy the app
+- `specs/`: EDA and model findings
 
 ## Run locally
 
-Use Python 3.13 from the workspace root in PowerShell:
+Python 3.13, from the folder that contains `gsk/`:
 
 ```powershell
 python -m pip install -r gsk/requirements.txt
-if (-not (Test-Path gsk/.env)) { Copy-Item gsk/.env.example gsk/.env }
+Copy-Item gsk/.env.example gsk/.env   # then set GROQ_API_KEY
+python -m streamlit run gsk/app.py
 ```
 
-Set `OPENROUTER_API_KEY` in `gsk/.env` or the environment (`OPENROUTER_MODEL` defaults to `nvidia/nemotron-3.5-super-vl:free`).
+## Databricks
+
+Set `DATABRICKS_HOST`, `DATABRICKS_TOKEN` and `GSK_MLFLOW_EXPERIMENT` in `gsk/.env`, then run these in order. The scripts need `databricks/app_env` packages (`uv sync` in that folder).
 
 ```powershell
-python -m streamlit run gsk/app.py --server.address 127.0.0.1
+python gsk/databricks/01_upload_delta_tables.py
+python gsk/databricks/02_register_models.py
+python gsk/databricks/03_deploy_app.py
 ```
 
-## Verification
+Chats on the hosted app are private to each signed-in user and are lost when the app is redeployed.
+
+To use `LLM_PROVIDER=databricks` or `GSK_DATA_SOURCE=databricks` locally, also use the `app_env` packages.
+
+After a code change, only the last one is needed. `02_register_models.py` creates a new model version each time; set the one to use as `DATABRICKS_MODEL_VERSION` in `app.yaml`.
+
+## Test and evaluate
 
 ```powershell
-python -m pytest gsk/tests -m "not live" -q
-python -m pytest gsk/tests -m live -q -rs
+python -m pytest gsk/tests -m "not live"
+python gsk/eval/run_ragas.py
 ```
+
+Groq's free tier allows 100 requests a day per model, enough for about two full runs. If a run stops early, `--resume` runs only the missing cases.
+
+RAGAS results are saved in `eval/experiments/` and logged to MLflow.

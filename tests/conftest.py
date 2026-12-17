@@ -1,10 +1,7 @@
-from pathlib import Path
-from uuid import uuid4
-
 import pytest
 from langchain_core.messages import AIMessage
 
-from gsk.agent.config import ROOT, Settings
+from gsk.agent.config import Settings
 from gsk.agent.service import ForecastService
 
 
@@ -33,12 +30,5 @@ def service():
 
 
 @pytest.fixture
-def settings():
-    directory = Path(ROOT, f".pytest-run-{uuid4().hex}")
-    directory.mkdir()
-    try:
-        yield Settings(checkpoint_db=directory / "checkpoints.sqlite")
-    finally:
-        for file in directory.iterdir():
-            file.unlink()
-        directory.rmdir()
+def settings(tmp_path):
+    return Settings(checkpoint_db=tmp_path / "checkpoints.sqlite")

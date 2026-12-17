@@ -1,8 +1,8 @@
-# GSK Model Review and Inference Handoff (Upgraded XGBoost)
+# GSK Model Review and Inference Handoff
 
 One fitted **XGBoost Regressor** (`xgboost.XGBRegressor`) inside a standard scikit-learn `Pipeline` serves each dataset across horizons `1..12`. See the executed [02_model_development.ipynb](../notebooks/02_model_development.ipynb) and [model_registry.json](../pickle/model_registry.json).
 
-## Model Formulations (XGBoost-Only, Official Docs Syntax)
+## Model Formulations
 
 Both pipelines use `ColumnTransformer(...).set_output(transform="pandas")` + `OneHotEncoder` + `XGBRegressor(tree_method="hist", monotone_constraints={...})`:
 
@@ -11,18 +11,20 @@ Both pipelines use `ColumnTransformer(...).set_output(transform="pandas")` + `On
   - Reconstructs `predicted_gbp = raw_pred + planned_payroll_gbp` so headcount and salary scenarios scale smoothly past the 2020–2024 training range.
 - **Vendor (`vendor_xgboost.pkl`) — Ratio Target + Seasonal Trailing Ratios + Monotone Constraints:**
   - Trains on `y = actual_vendor_spend_gbp / planned_service_cost_gbp` (`max_depth=2`, `n_estimators=180`, `reg_lambda=5.0`), adding closed-history `planned_units_ratio_to_12m` and `actual_to_plan_12m`, with positive monotone constraints on `planned_service_units`, `contract_rate_gbp`, and `planned_service_cost_gbp`.
-  - Reconstructs `predicted_gbp = raw_pred * planned_service_cost_gbp` so volume, local rate, and FX changes are 100% strictly monotonic and extrapolate cleanly without hitting a tree ceiling.
+  - Reconstructs `predicted_gbp = raw_pred * planned_service_cost_gbp` so volume, local rate, and FX changes are monotonic and extrapolate cleanly without hitting a tree ceiling.
 
-## Validation & 2025 Holdout Results (vs. Naive Baseline)
+## Validation and 2025 Holdout Results
 
-| Dataset | 5-Fold Val MAE (Old → New) | 2025 Holdout MAE (Old → New) | 2025 Naive Baseline MAE | 2025 Holdout RMSE (Old → New) | 2025 R² |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **OPEX** | £49,847 → **£43,297** | £31,336 → **£29,742** | £45,511 | £42,889 → **£39,315** | **0.9962** |
-| **Vendor** | £8,148 → **£7,907** | £10,132 → **£9,623** | £9,641 | £14,121 → **£13,185** | **0.9588** |
+| Dataset | Model | 5-fold validation MAE | 2025 MAE | 2025 naive MAE | 2025 RMSE | 2025 R² |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| OPEX | Raw target | £49,308 | £31,944 | £45,511 | £42,877 | 0.9954 |
+| OPEX | **Residual + monotone (used)** | £43,210 | £29,742 | £45,511 | £39,315 | 0.9962 |
+| Vendor | Raw target | £7,848 | £9,049 | £9,641 | £12,839 | 0.9609 |
+| Vendor | **Ratio + monotone (used)** | £7,911 | £9,623 | £9,641 | £13,185 | 0.9588 |
 
-Both upgraded XGBoost models now **beat the 2025 naive baseline** on MAE and RMSE.
+The OPEX model is clearly better than both alternatives. The vendor model is slightly less accurate than the raw-target version and about level with the naive baseline on MAE. It is used because its scenario responses to volume, rate and FX are consistent.
 
-## Scenario Audit & Extrapolation Verification
+## Scenario and Extrapolation Checks
 
 - **Passed (100% directional, 0 opposite cases):** `planned_headcount`, `avg_salary_gbp` (OPEX); `planned_service_units`, `contract_unit_rate_local`, `fx_to_gbp` (Vendor).
 - **Limited (flagged with warnings at inference):** `inflation_rate_pct` (OPEX), `supplier_inflation_pct` (Vendor).

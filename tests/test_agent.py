@@ -3,11 +3,10 @@ import time
 
 import httpx
 import pytest
+from conftest import ScriptedModel, call
 from langchain_core.messages import AIMessage, ToolMessage
 
 from gsk.agent.conversation import Conversations
-
-from conftest import ScriptedModel, call
 
 
 def results(events):
@@ -166,14 +165,14 @@ def test_reserved_final_step_and_refused_batch(settings, service):
     assert len(tools) == 3 and events[-1].kind == "text"
 
 
-def test_retry_is_bounded_and_turn_deadline_stops_late_tools(settings, service):
+def test_provider_error_is_reported_and_turn_deadline_stops_late_tools(settings, service):
     def timeout(_messages):
         raise httpx.ConnectTimeout("unreachable provider")
 
-    llm = ScriptedModel(timeout, timeout)
+    llm = ScriptedModel(timeout)
     agent = Conversations(settings, model=llm, service=service)
     events = list(agent.stream(agent.new_chat().id, "Can you forecast this?"))
-    assert len(llm.inputs) == 2 and any(event.kind == "notice" for event in events)
+    assert len(llm.inputs) == 1 and any(event.kind == "notice" for event in events)
 
     def slow(_messages):
         time.sleep(0.06)
@@ -182,3 +181,11 @@ def test_retry_is_bounded_and_turn_deadline_stops_late_tools(settings, service):
     slow_agent = Conversations(settings.model_copy(update={"turn_timeout": 0.02}), model=ScriptedModel(slow), service=service)
     slow_events = list(slow_agent.stream(slow_agent.new_chat().id, "Forecast OPEX."))
     assert not results(slow_events) and any(event.kind == "limit" for event in slow_events)
+
+
+def test_each_owner_sees_only_their_chats(settings, service):
+    agent = Conversations(settings, service=service)
+    mine, yours = agent.new_chat("a@example.com"), agent.new_chat("b@example.com")
+    assert [chat.id for chat in agent.chats("a@example.com")] == [mine.id]
+    assert [chat.id for chat in agent.chats("b@example.com")] == [yours.id]
+    assert agent.chats() == []

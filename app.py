@@ -1,3 +1,4 @@
+import logging
 import sqlite3
 import sys
 from pathlib import Path
@@ -5,7 +6,6 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from pydantic import ValidationError
 
 if not __package__:
     parent = str(Path(__file__).resolve().parents[1])
@@ -14,12 +14,13 @@ if not __package__:
 
 from gsk.agent.config import Settings
 from gsk.agent.conversation import Conversations
+from gsk.agent.databricks_runtime import connect
 from gsk.agent.state import is_tool_request, tool_result, visible_text
 
 
 @st.cache_resource(max_entries=4, hash_funcs={Settings: hash})
-def runtime(settings, agent_revision):
-    return Conversations(settings)
+def runtime(settings):
+    return Conversations(connect(settings))
 
 
 def outcome(result: dict) -> str:
@@ -148,23 +149,25 @@ st.caption("Work with monthly operating expenditure and vendor spend forecasts i
 
 try:
     settings = Settings.from_env()
-    agent_dir = Path(__file__).resolve().with_name("agent")
-    revision = tuple((path.name, path.stat().st_mtime_ns) for path in sorted(agent_dir.glob("*.py")))
-    chats = runtime(settings, revision)
-    catalog = chats.chats()
-except (OSError, ValueError, sqlite3.Error, ValidationError):
-    st.error("Check the configuration in gsk/.env and access to local conversation storage.")
+    chats = runtime(settings)
+    # Databricks Apps sends the signed-in user's email, so each person sees only their own chats.
+    owner = st.context.headers.get("X-Forwarded-Email") or "local"
+    catalog = chats.chats(owner)
+except Exception:
+    logging.getLogger(__name__).exception("App startup failed")
+    st.error("The app could not start. Check its configuration, Databricks access, and conversation storage.")
     st.stop()
 
 with st.sidebar:
     st.header("Conversations")
     if st.button("New chat", icon=":material/add:", width="stretch") or not catalog:
-        st.session_state["gsk_chat"] = chats.new_chat().id
-        catalog = chats.chats()
+        st.session_state["gsk_chat"] = chats.new_chat(owner).id
+        catalog = chats.chats(owner)
     titles = {item.id: item.title for item in catalog}
     chat_id = st.selectbox("Saved chats", list(titles), format_func=titles.get, key="gsk_chat")
-    st.caption("Saved locally in SQLite")
-    st.caption(f"OpenRouter · {settings.openrouter_model}")
+    st.caption("Saved in SQLite")
+    st.caption(f"{settings.provider_label} · {settings.active_model}")
+    st.caption("Data and models: " + ("Unity Catalog" if settings.data_source == "databricks" else "local files"))
 
 snapshot = chats.restore(chat_id)
 if not snapshot["messages"]:
@@ -173,7 +176,7 @@ if not snapshot["messages"]:
 
 render_history(snapshot["messages"])
 if not chats.ready:
-    st.info("Set OPENROUTER_API_KEY in gsk/.env and refresh to send messages. Saved chats are available.")
+    st.info("Set GROQ_API_KEY in gsk/.env and refresh to send messages. Saved chats are available.")
 
 if prompt := st.chat_input(
     "Ask about forecasts or scenarios", disabled=not chats.ready,

@@ -1,21 +1,25 @@
-"""Clean, production-ready backend service powering the four LangGraph tools."""
-
 import ast
-from contextlib import closing
-from functools import cached_property
 import json
 import math
 import operator
 import sqlite3
-from threading import Lock
 import time
+from contextlib import closing
+from functools import cached_property
+from threading import Lock
 
 import pandas as pd
 
 from gsk.agent.config import Settings
 from gsk.forecasting import (
-    DATE, check_horizon, load_registry, month_start, native_importance,
-    prepare_origin, read_history, score_origin_rows,
+    DATE,
+    check_horizon,
+    load_registry,
+    month_start,
+    native_importance,
+    prepare_origin,
+    read_history,
+    score_origin_rows,
 )
 
 LIMITATIONS = (
@@ -43,10 +47,6 @@ _BINARY_OPS = {
 _UNARY_OPS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
 _SAFE_FUNCS = {"abs": abs, "round": round, "min": min, "max": max, "sum": math.fsum}
 
-
-# ---------------------------------------------------------------------------
-# 1. Safe AST math evaluator (powers the `calculate` tool)
-# ---------------------------------------------------------------------------
 
 def _is_real(value) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float))
@@ -92,7 +92,6 @@ def _eval_node(node: ast.AST):
 
 
 def evaluate_math(expression: str) -> float:
-    """Safely evaluate a bounded arithmetic expression and return a finite float."""
     text = expression.strip()
     if not text or len(text) > 500:
         raise ValueError("Supply a math expression between 1 and 500 characters.")
@@ -105,10 +104,6 @@ def evaluate_math(expression: str) -> float:
         raise ValueError("Calculation result is not finite.")
     return value
 
-
-# ---------------------------------------------------------------------------
-# 2. Formatting & SQLite helpers
-# ---------------------------------------------------------------------------
 
 def _iso(value) -> str:
     return pd.Timestamp(value).date().isoformat()
@@ -150,13 +145,7 @@ def _aggregate_forecast(frame: pd.DataFrame, entity_col: str, value_cols: list[s
     }
 
 
-# ---------------------------------------------------------------------------
-# 3. Main service class backing the four tools
-# ---------------------------------------------------------------------------
-
 class ForecastService:
-    """Provides read-only SQL, model metadata, XGBoost forecasting, and safe arithmetic."""
-
     def __init__(self, settings: Settings):
         self.settings = settings
         self._sql_lock = Lock()
@@ -185,7 +174,6 @@ class ForecastService:
         )
         return conn
 
-    # --- Tool 1: query_data ---
     def query(self, sql: str, max_rows: int = 500) -> dict:
         cleaned = sql.strip().rstrip(";").strip()
         if not cleaned or ";" in cleaned:
@@ -220,7 +208,6 @@ class ForecastService:
             },
         }
 
-    # --- Tool 2: inspect_models ---
     def models(self, dataset: str | None = None, entity_id: str | None = None) -> dict:
         available = self.registry["models"]
         names = (dataset,) if dataset else tuple(available)
@@ -256,7 +243,6 @@ class ForecastService:
             info["scenario_training_ranges"] = dict(entry.get("scenario_training_ranges", {}).get(entity_id, {}))
         return info
 
-    # --- Tool 3: predict ---
     def predict(
         self,
         dataset: str,
@@ -295,7 +281,7 @@ class ForecastService:
             assumptions, warnings = altered.attrs["assumptions"], altered.attrs["warnings"]
         else:
             frame, value_cols = baseline, ["predicted_gbp"]
-            assumptions, warnings = {}, []
+            assumptions, warnings = {}, baseline.attrs["warnings"]
 
         summary = _aggregate_forecast(frame, entity_col, value_cols, is_scenario=bool(overrides))
         data = {
@@ -317,6 +303,5 @@ class ForecastService:
         }
         return {"ok": True, "kind": "predict", "data": data}
 
-    # --- Tool 4: calculate ---
     def calculate(self, expression: str) -> dict:
         return {"ok": True, "kind": "calculation", "data": {"expression": expression.strip(), "value": evaluate_math(expression)}}

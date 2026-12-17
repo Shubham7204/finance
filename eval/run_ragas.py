@@ -56,7 +56,7 @@ judge = llm_factory(
     client=AsyncOpenAI(base_url=judge_url, api_key=judge_key.get_secret_value(), max_retries=8),
     mode=instructor.Mode.JSON_SCHEMA,
     temperature=0,
-    max_tokens=2048,
+    max_tokens=4096,
 )
 
 tool_call_accuracy = ToolCallAccuracy(strict_order=False)
@@ -109,15 +109,27 @@ def to_ragas_messages(messages: list) -> list:
     return convert_to_ragas_messages(converted)
 
 
+def only_tools(trace: list, names: list[str]) -> list:
+    return [
+        message.model_copy(update={"tool_calls": [call for call in message.tool_calls if call.name in names]})
+        if getattr(message, "tool_calls", None) else message
+        for message in trace
+    ]
+
+
 @experiment()
 async def evaluate_agent(row):
     async with one_at_a_time:
         messages, trace_id = await asyncio.to_thread(run_agent, row["question"])
         trace = to_ragas_messages(messages)
-        reference_tool_calls = [ToolCall(name=call["name"], args=with_defaults(call["args"], call["name"])) for call in row["reference_tool_calls"]]
+        reference_tool_calls = [ToolCall(name=call["name"], args=with_defaults(call["args"], call["name"])) for call in row["reference_tool_calls"] or []]
 
-        accuracy = await tool_call_accuracy.ascore(user_input=trace, reference_tool_calls=reference_tool_calls)
-        f1 = await tool_call_f1.ascore(user_input=trace, reference_tool_calls=reference_tool_calls)
+        # Looking up a name or an ID first is not a mistake, so a case can limit which tools are scored.
+        tool_trace = only_tools(trace, row["scored_tools"]) if row.get("scored_tools") else trace
+        accuracy = f1 = None
+        if reference_tool_calls:
+            accuracy = (await tool_call_accuracy.ascore(user_input=tool_trace, reference_tool_calls=reference_tool_calls)).value
+            f1 = (await tool_call_f1.ascore(user_input=tool_trace, reference_tool_calls=reference_tool_calls)).value
         goal = await agent_goal_accuracy.ascore(user_input=trace, reference=row["reference"])
         response = trace[-1].content
         correct = await answer_correctness.ascore(
@@ -137,8 +149,8 @@ async def evaluate_agent(row):
             for message in messages if isinstance(message, AIMessage)
             for call in message.tool_calls
         ],
-        "tool_call_accuracy": accuracy.value,
-        "tool_call_f1": f1.value,
+        "tool_call_accuracy": accuracy,
+        "tool_call_f1": f1,
         "agent_goal_accuracy": goal.value,
         "answer_correct": float(correct.value == "pass"),
         "answer_correct_reason": correct.reason,
@@ -153,6 +165,8 @@ def attach_traces(results: pd.DataFrame, run_id: str) -> None:
     mlflow.MlflowClient().link_traces_to_run(traced["trace_id"].tolist(), run_id)
     for row in traced.to_dict("records"):
         for name in SCORES:
+            if pd.isna(row[name]):
+                continue
             judged = name in JUDGED
             mlflow.log_feedback(
                 trace_id=row["trace_id"],
@@ -163,20 +177,20 @@ def attach_traces(results: pd.DataFrame, run_id: str) -> None:
             )
 
 
-def log_to_mlflow(results: pd.DataFrame) -> None:
-    with mlflow.start_run(run_name="ragas_agent_eval") as run:
-        mlflow.log_params({"agent_model": settings.active_model, "data_source": settings.data_source, "judge_model": JUDGE_MODEL, "cases": len(results)})
+def log_to_mlflow(results: pd.DataFrame, dataset: str) -> None:
+    with mlflow.start_run(run_name=f"ragas_{dataset}") as run:
+        mlflow.log_params({"dataset": dataset, "agent_model": settings.active_model, "data_source": settings.data_source, "judge_model": JUDGE_MODEL, "cases": len(results)})
         mlflow.log_metrics({f"ragas_{name}": results[name].mean() for name in SCORES})
         mlflow.log_table(results, artifact_file="ragas_results.json")
         if "trace_id" in results:
             attach_traces(results, run.info.run_id)
 
 
-async def main(limit: int | None, name: str, resume: bool) -> None:
+async def main(dataset: str, limit: int | None, name: str, resume: bool) -> None:
     if settings.mlflow_experiment:
         enable_tracing(settings)
 
-    cases = list(Dataset.load(name="golden_dataset", backend=BACKEND))[:limit]
+    cases = list(Dataset.load(name=dataset, backend=BACKEND))[:limit]
     name = f"{name}_limit{limit}" if limit else name
     finished = list(Experiment.load(name=name, backend=BACKEND)) if resume else []
     finished_ids = {row["id"] for row in finished}
@@ -192,13 +206,14 @@ async def main(limit: int | None, name: str, resume: bool) -> None:
     print(frame[["id", *SCORES]].round(3).to_string(index=False))
     print(frame[SCORES].mean().round(3).to_string())
     if settings.mlflow_experiment and not limit:
-        log_to_mlflow(frame)
+        log_to_mlflow(frame, dataset)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--dataset", default="golden_dataset", help="file name in eval/datasets, without .jsonl")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--resume", action="store_true", help="run only the cases missing from the saved results")
     parser.add_argument("--name", default="groq_gpt_oss_120b")
     args = parser.parse_args()
-    asyncio.run(main(args.limit, args.name, args.resume))
+    asyncio.run(main(args.dataset, args.limit, args.name, args.resume))

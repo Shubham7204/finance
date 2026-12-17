@@ -50,7 +50,10 @@ After a code change, only the last one is needed. `02_register_models.py` create
 ```powershell
 python -m pytest gsk/tests -m "not live"
 python gsk/eval/run_ragas.py
+python gsk/eval/run_ragas.py --dataset business_questions --name business_questions
 ```
+
+`golden_dataset` uses IDs such as `CC01`; `business_questions` uses names such as "Nexa". With `LLM_PROVIDER=databricks` and `GSK_DATA_SOURCE=databricks`, the agent, data and judge all run on Databricks.
 
 Groq's free tier allows 100 requests a day per model, enough for about two full runs. If a run stops early, `--resume` runs only the missing cases.
 
